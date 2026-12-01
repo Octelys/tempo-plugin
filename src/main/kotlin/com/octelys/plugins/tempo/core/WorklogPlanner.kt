@@ -6,7 +6,7 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.time.temporal.ChronoUnit
 
-/** A worklog already sent to Tempo, kept so later time on the same issue and day updates it. */
+/** A worklog already sent to Tempo, kept so later time in the same stretch of work updates it. */
 data class SubmittedWorklog(
     val issueKey: String,
     val date: LocalDate,
@@ -15,6 +15,10 @@ data class SubmittedWorklog(
     val rawSeconds: Long,
     /** The time logged in Tempo after rounding; 0 for records made before it was kept. */
     val loggedSeconds: Long = 0,
+    /** First tracked instant of the stretch; 0 for records made before stretches were kept. */
+    val firstStartMillis: Long = 0,
+    /** Last tracked instant of the stretch; 0 when unknown, and such a record is never continued. */
+    val lastEndMillis: Long = 0,
 )
 
 /** One worklog to create (when [existingWorklogId] is `null`) or update in Tempo. */
@@ -30,6 +34,9 @@ data class PlannedWorklog(
     val roundedSeconds: Long,
     val existingWorklogId: Long?,
     val sessions: List<WorkSession>,
+    /** Tracked span of the whole stretch, earlier submissions included. */
+    val firstStartMillis: Long = sessions.minOfOrNull { it.startMillis } ?: 0,
+    val lastEndMillis: Long = sessions.maxOfOrNull { it.endMillis } ?: 0,
 )
 
 data class WorklogPlan(
@@ -39,23 +46,27 @@ data class WorklogPlan(
 )
 
 /**
- * Groups pending sessions into one worklog per issue and day, so repeated submissions update a
- * single Tempo entry rather than adding a new one each time.
+ * Turns pending sessions into one worklog per stretch of work on an issue, so the worklogs in Tempo
+ * follow the day as it went. A stretch ends when another issue is worked on, or after a gap longer
+ * than [plan]'s `breakMillis` (the idle timeout), such as lunch. Later time in the same stretch
+ * updates the worklog already sent for it rather than adding a new one.
  *
- * Rounding goes to the nearest increment. For today, totals that still round to zero stay pending,
- * since more time may follow. For past days, they round up to one increment, unless less than a
- * minute was tracked, in which case they are discarded.
+ * Rounding goes to the nearest increment. Today's stretch still in progress stays pending while it
+ * rounds to zero, since more time may follow; a finished one that rounds to zero is discarded. For
+ * past days, totals round up to one increment, unless less than a minute was tracked.
  *
- * A new worklog starts on a multiple of five minutes past the hour (see [startTimeOf]).
+ * A new worklog starts on the rounding grid, a multiple of the increment since midnight (see
+ * [startTimeOf]); with whole increments as its duration, it ends on the grid too.
  *
- * Tracked time inside a [BusySpan] is not counted, and a new worklog never starts inside one, so time
- * already logged in Tempo, such as a meeting, is not logged twice.
+ * Tracked time inside a [BusySpan] is not counted, and a new worklog avoids starting inside one, so
+ * time already logged in Tempo, such as a meeting, is not logged twice.
  */
 object WorklogPlanner {
     private const val SECONDS_PER_MINUTE = 60L
 
-    /** Worklogs start on a multiple of this many minutes past the hour. */
-    internal const val START_STEP_MINUTES = 5
+    private class Stretch(val issueKey: String, val date: LocalDate, val existing: SubmittedWorklog?, var lastEndMillis: Long) {
+        val sessions = mutableListOf<WorkSession>()
+    }
 
     fun plan(
         pending: List<WorkSession>,
@@ -64,38 +75,69 @@ object WorklogPlanner {
         today: LocalDate,
         zone: ZoneId,
         busy: List<BusySpan> = emptyList(),
+        breakMillis: Long,
     ): WorklogPlan {
         val incrementSeconds = roundingMinutes.coerceAtLeast(1) * SECONDS_PER_MINUTE
-        val submittedByKey = submitted.associateBy { it.issueKey to it.date }
+        fun dateOf(millis: Long) = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
 
+        // Everything tracked, sent or not, to tell whether another issue was worked on in a gap.
+        val continuable = submitted.filter { it.lastEndMillis > 0 }
+        val tracked = continuable.map { WorkSession(it.issueKey, it.firstStartMillis, it.lastEndMillis) } + pending
+        fun otherIssueBetween(issueKey: String, fromMillis: Long, toMillis: Long) =
+            tracked.any { it.issueKey != issueKey && it.startMillis < toMillis && it.endMillis > fromMillis }
+
+        // The latest stretch of each issue, seeded with the latest worklog already sent for it.
+        val current = continuable.groupBy { it.issueKey }
+            .mapValuesTo(HashMap()) { (key, records) ->
+                val latest = records.maxBy { it.lastEndMillis }
+                Stretch(key, latest.date, latest, latest.lastEndMillis)
+            }
+        val stretches = mutableListOf<Stretch>()
+
+        pending.sortedBy { it.startMillis }.forEach { session ->
+            val date = dateOf(session.startMillis)
+            val previous = current[session.issueKey]
+            val continues = previous != null && previous.date == date &&
+                session.startMillis - previous.lastEndMillis <= breakMillis &&
+                !otherIssueBetween(session.issueKey, previous.lastEndMillis, session.startMillis)
+            val stretch = if (continues) previous!! else Stretch(session.issueKey, date, null, session.endMillis).also {
+                current[session.issueKey] = it
+            }
+            if (stretch.sessions.isEmpty()) stretches += stretch
+            stretch.sessions += session
+            stretch.lastEndMillis = maxOf(stretch.lastEndMillis, session.endMillis)
+        }
+
+        val latestEndMillis = tracked.maxOfOrNull { it.endMillis } ?: 0
         val worklogs = mutableListOf<PlannedWorklog>()
         val discarded = mutableListOf<WorkSession>()
 
-        pending
-            .groupBy { it.issueKey to Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate() }
-            .forEach { (key, sessions) ->
-                val (issueKey, date) = key
-                val existing = submittedByKey[key]
-                val free = sessions.flatMap { it.outside(busy) }
-                val pendingSeconds = free.sumOf { it.lengthMillis } / 1000
-                val totalRawSeconds = (existing?.rawSeconds ?: 0) + pendingSeconds
-                val rounded = round(totalRawSeconds, incrementSeconds, isPastDay = date.isBefore(today))
+        stretches.forEach { stretch ->
+            val existing = stretch.existing
+            val free = stretch.sessions.flatMap { it.outside(busy) }
+            val pendingSeconds = free.sumOf { it.lengthMillis } / 1000
+            val totalRawSeconds = (existing?.rawSeconds ?: 0) + pendingSeconds
+            val isPastDay = stretch.date.isBefore(today)
+            val rounded = round(totalRawSeconds, incrementSeconds, isPastDay)
+            val finished = isPastDay || stretch.lastEndMillis < latestEndMillis
 
-                when {
-                    rounded > 0 -> worklogs += PlannedWorklog(
-                        issueKey = issueKey,
-                        date = date,
-                        startTime = existing?.startTime ?: startTimeOf(free, zone, busy),
-                        totalRawSeconds = totalRawSeconds,
-                        pendingSeconds = pendingSeconds,
-                        roundedSeconds = rounded,
-                        existingWorklogId = existing?.tempoWorklogId,
-                        sessions = sessions,
-                    )
-                    date.isBefore(today) -> discarded += sessions
-                    // Today and still under one increment: leave it pending.
-                }
+            when {
+                rounded > 0 -> worklogs += PlannedWorklog(
+                    issueKey = stretch.issueKey,
+                    date = stretch.date,
+                    startTime = existing?.startTime ?: startTimeOf(free, zone, busy, roundingMinutes),
+                    totalRawSeconds = totalRawSeconds,
+                    pendingSeconds = pendingSeconds,
+                    roundedSeconds = rounded,
+                    existingWorklogId = existing?.tempoWorklogId,
+                    sessions = stretch.sessions.toList(),
+                    firstStartMillis = existing?.firstStartMillis ?: stretch.sessions.minOf { it.startMillis },
+                    lastEndMillis = stretch.lastEndMillis,
+                )
+                finished -> discarded += stretch.sessions
+                // Still in progress and under half an increment: leave it pending.
             }
+        }
 
         return WorklogPlan(worklogs.sortedWith(compareBy({ it.date }, { it.startTime })), discarded)
     }
@@ -107,19 +149,27 @@ object WorklogPlanner {
     }
 
     /**
-     * The first free instant, rounded down to a multiple of [START_STEP_MINUTES] past the hour. When
-     * that falls inside a busy span it rounds up instead, and when neither stays outside busy time on
-     * the same day the exact instant is kept.
+     * The first free instant, rounded down to the grid of [stepMinutes] since midnight. When that
+     * falls inside a busy span it rounds up instead; when neither is free on the same day it stays
+     * rounded down, and [WorklogPlacement] moves the worklog to a free grid slot.
      */
-    internal fun startTimeOf(free: List<LongRange>, zone: ZoneId, busy: List<BusySpan>): LocalTime {
+    internal fun startTimeOf(free: List<LongRange>, zone: ZoneId, busy: List<BusySpan>, stepMinutes: Int): LocalTime {
+        val step = stepMinutes.coerceAtLeast(1)
         val first = Instant.ofEpochMilli(free.minOf { it.first }).atZone(zone).truncatedTo(ChronoUnit.SECONDS)
-        val floor = first.truncatedTo(ChronoUnit.MINUTES).withMinute(first.minute - first.minute % START_STEP_MINUTES)
-        val ceil = if (floor == first) floor else floor.plusMinutes(START_STEP_MINUTES.toLong())
+        val floor = gridFloor(first.toLocalTime(), step)
+        val floorAt = first.toLocalDate().atTime(floor).atZone(zone)
+        val ceilAt = if (floorAt == first) floorAt else floorAt.plusMinutes(step.toLong())
 
         fun isBusy(millis: Long) = busy.any { millis >= it.startMillis && millis < it.endMillis }
-        return listOf(floor, ceil)
+        return listOf(floorAt, ceilAt)
             .firstOrNull { it.toLocalDate() == first.toLocalDate() && !isBusy(it.toInstant().toEpochMilli()) }
             ?.toLocalTime()
-            ?: first.toLocalTime()
+            ?: floor
+    }
+
+    /** [time] rounded down to a multiple of [stepMinutes] since midnight. */
+    fun gridFloor(time: LocalTime, stepMinutes: Int): LocalTime {
+        val minuteOfDay = time.hour * 60 + time.minute
+        return LocalTime.MIDNIGHT.plusMinutes((minuteOfDay - minuteOfDay % stepMinutes.coerceAtLeast(1)).toLong())
     }
 }

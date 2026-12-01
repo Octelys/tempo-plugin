@@ -20,10 +20,24 @@ class WorklogPlacementTest {
     }
 
     @Test
-    fun `a preferred start off the five minutes is kept when free`() {
+    fun `a free preferred start off the grid rounds down to it`() {
         val start = place("08:33:12", minutes = 30)
 
-        assertEquals(LocalTime.of(8, 33, 12), start)
+        assertEquals(LocalTime.of(8, 30), start)
+    }
+
+    @Test
+    fun `a block never starts at the off-grid end of a meeting`() {
+        val start = place("09:00", minutes = 15, taken = listOf(block("09:00", "09:50"), block("10:00", "11:00")))
+
+        assertEquals(LocalTime.of(11, 0), start)
+    }
+
+    @Test
+    fun `the grid follows the step`() {
+        val start = place("09:00", minutes = 30, taken = listOf(block("09:10", "09:42")), step = 5)
+
+        assertEquals(LocalTime.of(9, 45), start)
     }
 
     @Test
@@ -52,8 +66,8 @@ class WorklogPlacementTest {
     }
 
     @Test
-    fun `a moved block starts on five minutes past the hour`() {
-        val start = place("09:00", minutes = 30, taken = listOf(block("09:10", "09:42")))
+    fun `a moved block starts on the grid`() {
+        val start = place("09:00", minutes = 30, taken = listOf(block("09:10", "09:32")))
 
         assertEquals(LocalTime.of(9, 45), start)
     }
@@ -101,7 +115,7 @@ class WorklogPlacementTest {
     fun `a free preferred start running past now moves earlier`() {
         val start = place("09:00", minutes = 60, now = "09:50")
 
-        assertEquals(LocalTime.of(8, 50), start)
+        assertEquals(LocalTime.of(8, 45), start)
     }
 
     @Test
@@ -118,10 +132,11 @@ class WorklogPlacementTest {
         assertNull(start)
     }
 
-    private fun place(preferred: String, minutes: Long, taken: List<BusySpan> = emptyList(), now: String? = null) =
+    private fun place(preferred: String, minutes: Long, taken: List<BusySpan> = emptyList(), now: String? = null, step: Int = 15) =
         WorklogPlacement.place(
             day, LocalTime.parse(preferred), minutes * 60, taken, zone,
             latestEndMillis = now?.let { millis(day, it) } ?: Long.MAX_VALUE,
+            stepMinutes = step,
         )
 
     private fun block(start: String, end: String) = BusySpan(millis(day, start), millis(day, end))

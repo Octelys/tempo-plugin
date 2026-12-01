@@ -11,12 +11,14 @@ import com.intellij.openapi.components.Storage
 import com.intellij.openapi.components.service
 import com.intellij.util.xmlb.annotations.Tag
 import com.intellij.util.xmlb.annotations.XCollection
+import java.time.Instant
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneId
 
 /**
- * Durable record of tracked time: sessions not yet in Tempo, and recent worklogs already sent so
- * later time on the same issue and day updates them. Survives IDE restarts, so nothing is lost
+ * Durable record of tracked time: today's sessions not yet in Tempo, and recent worklogs already sent so
+ * later time in the same stretch of work updates them. Survives IDE restarts, so nothing is lost
  * when the IDE closes before a submission.
  */
 @Service(Service.Level.APP)
@@ -59,6 +61,8 @@ class WorklogLedger : PersistentStateComponent<WorklogLedger.LedgerState> {
         var tempoWorklogId: Long = 0
         var rawSeconds: Long = 0
         var loggedSeconds: Long = 0
+        var firstStartMillis: Long = 0
+        var lastEndMillis: Long = 0
     }
 
     private val lock = Any()
@@ -131,6 +135,8 @@ class WorklogLedger : PersistentStateComponent<WorklogLedger.LedgerState> {
                     tempoWorklogId = entry.tempoWorklogId,
                     rawSeconds = entry.rawSeconds,
                     loggedSeconds = entry.loggedSeconds,
+                    firstStartMillis = entry.firstStartMillis,
+                    lastEndMillis = entry.lastEndMillis,
                 )
             }.getOrNull()
         }
@@ -139,7 +145,7 @@ class WorklogLedger : PersistentStateComponent<WorklogLedger.LedgerState> {
     /** Moves the planned sessions from pending to the submitted record of [tempoWorklogId]. */
     fun markSubmitted(worklog: PlannedWorklog, tempoWorklogId: Long) = synchronized(lock) {
         removePending(worklog.sessions)
-        state.submitted.removeAll { it.issueKey == worklog.issueKey && it.date == worklog.date.toString() }
+        state.submitted.removeAll { it.tempoWorklogId == tempoWorklogId || it.tempoWorklogId == worklog.existingWorklogId }
         state.submitted += SubmittedEntry().apply {
             issueKey = worklog.issueKey
             date = worklog.date.toString()
@@ -147,12 +153,14 @@ class WorklogLedger : PersistentStateComponent<WorklogLedger.LedgerState> {
             this.tempoWorklogId = tempoWorklogId
             rawSeconds = worklog.totalRawSeconds
             loggedSeconds = worklog.roundedSeconds
+            firstStartMillis = worklog.firstStartMillis
+            lastEndMillis = worklog.lastEndMillis
         }
     }
 
     /** Forgets a submitted worklog, for example after it was deleted in Tempo. */
-    fun forgetSubmitted(issueKey: String, date: LocalDate) = synchronized(lock) {
-        state.submitted.removeAll { it.issueKey == issueKey && it.date == date.toString() }
+    fun forgetSubmitted(tempoWorklogId: Long) = synchronized(lock) {
+        state.submitted.removeAll { it.tempoWorklogId == tempoWorklogId }
     }
 
     fun removePending(sessions: Collection<WorkSession>) = synchronized(lock) {
@@ -161,6 +169,16 @@ class WorklogLedger : PersistentStateComponent<WorklogLedger.LedgerState> {
     }
 
     fun clearPending() = synchronized(lock) { state.pending.clear() }
+
+    /**
+     * Drops pending sessions that started before [day] in [zone], so time not sent on its own day
+     * is never logged later. Returns what was dropped.
+     */
+    fun discardPendingBefore(day: LocalDate, zone: ZoneId): List<WorkSession> = synchronized(lock) {
+        val stale = state.pending.filter { Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate().isBefore(day) }
+        state.pending.removeAll(stale.toSet())
+        stale.map { WorkSession(it.issueKey, it.startMillis, it.endMillis) }
+    }
 
     /** Drops submitted records older than [keepFrom]; they will not be updated anymore. */
     fun pruneSubmitted(keepFrom: LocalDate) = synchronized(lock) {

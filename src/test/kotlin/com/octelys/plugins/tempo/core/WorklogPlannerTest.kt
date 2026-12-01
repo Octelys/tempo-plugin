@@ -15,9 +15,9 @@ class WorklogPlannerTest {
     private val yesterday: LocalDate = today.minusDays(1)
 
     @Test
-    fun `sessions on the same issue and day become one worklog`() {
+    fun `sessions on the same issue close together become one worklog`() {
         val plan = plan(
-            pending = listOf(session("ABC-1", today, "09:00", "09:40"), session("ABC-1", today, "13:00", "13:20")),
+            pending = listOf(session("ABC-1", today, "09:00", "09:40"), session("ABC-1", today, "09:42", "10:02")),
             roundingMinutes = 1,
         )
 
@@ -47,11 +47,11 @@ class WorklogPlannerTest {
     }
 
     @Test
-    fun `time already submitted that day updates the existing worklog`() {
-        val submitted = SubmittedWorklog("ABC-1", today, LocalTime.of(8, 30), tempoWorklogId = 42, rawSeconds = 50 * 60L)
+    fun `time continuing a submitted stretch updates its worklog`() {
+        val submitted = sent("ABC-1", "08:30", "09:20", tempoWorklogId = 42)
 
         val plan = plan(
-            pending = listOf(session("ABC-1", today, "11:00", "11:25")),
+            pending = listOf(session("ABC-1", today, "09:22", "09:47")),
             submitted = listOf(submitted),
             roundingMinutes = 15,
         )
@@ -61,6 +61,121 @@ class WorklogPlannerTest {
         assertEquals(LocalTime.of(8, 30), worklog.startTime)
         assertEquals(75 * 60L, worklog.totalRawSeconds)
         assertEquals(75 * 60L, worklog.roundedSeconds)
+        assertEquals(millis(today, "08:30"), worklog.firstStartMillis)
+        assertEquals(millis(today, "09:47"), worklog.lastEndMillis)
+    }
+
+    @Test
+    fun `a submission checkpoint does not split the stretch`() {
+        val first = plan(pending = listOf(session("ABC-1", today, "09:00", "09:10")), roundingMinutes = 5).worklogs.single()
+        val record = SubmittedWorklog(
+            first.issueKey, first.date, first.startTime, tempoWorklogId = 7, rawSeconds = first.totalRawSeconds,
+            loggedSeconds = first.roundedSeconds, firstStartMillis = first.firstStartMillis, lastEndMillis = first.lastEndMillis,
+        )
+
+        val second = plan(pending = listOf(session("ABC-1", today, "09:10", "09:20")), submitted = listOf(record), roundingMinutes = 5)
+
+        assertEquals(7L, second.worklogs.single().existingWorklogId)
+        assertEquals(20 * 60L, second.worklogs.single().roundedSeconds)
+    }
+
+    @Test
+    fun `a break longer than the idle timeout starts a new worklog`() {
+        val plan = plan(
+            pending = listOf(session("ABC-1", today, "13:00", "13:30")),
+            submitted = listOf(sent("ABC-1", "09:00", "09:30", tempoWorklogId = 42)),
+            roundingMinutes = 5,
+        )
+
+        val worklog = plan.worklogs.single()
+        assertNull(worklog.existingWorklogId)
+        assertEquals(LocalTime.of(13, 0), worklog.startTime)
+        assertEquals(30 * 60L, worklog.roundedSeconds)
+    }
+
+    @Test
+    fun `morning and afternoon on the same issue are two worklogs`() {
+        val plan = plan(
+            pending = listOf(session("ABC-1", today, "09:00", "09:30"), session("ABC-1", today, "13:00", "13:30")),
+            roundingMinutes = 5,
+        )
+
+        assertEquals(listOf(LocalTime.of(9, 0), LocalTime.of(13, 0)), plan.worklogs.map { it.startTime })
+        assertEquals(listOf(30 * 60L, 30 * 60L), plan.worklogs.map { it.roundedSeconds })
+    }
+
+    @Test
+    fun `a short gap within the idle timeout keeps one worklog`() {
+        val plan = plan(
+            pending = listOf(session("ABC-1", today, "09:00", "09:30"), session("ABC-1", today, "09:34", "10:00")),
+            roundingMinutes = 5,
+        )
+
+        assertEquals(1, plan.worklogs.size)
+        assertEquals(55 * 60L, plan.worklogs.single().roundedSeconds)
+    }
+
+    @Test
+    fun `working on another issue in between splits the stretch`() {
+        val plan = plan(
+            pending = listOf(
+                session("ABC-1", today, "09:00", "09:30"),
+                session("ABC-2", today, "09:30", "09:45"),
+                session("ABC-1", today, "09:45", "10:15"),
+            ),
+            roundingMinutes = 5,
+        )
+
+        assertEquals(
+            listOf("ABC-1" to LocalTime.of(9, 0), "ABC-2" to LocalTime.of(9, 30), "ABC-1" to LocalTime.of(9, 45)),
+            plan.worklogs.map { it.issueKey to it.startTime },
+        )
+    }
+
+    @Test
+    fun `another issue already sent in between also splits the stretch`() {
+        val plan = plan(
+            pending = listOf(session("ABC-1", today, "09:33", "10:00")),
+            submitted = listOf(sent("ABC-1", "09:00", "09:30", tempoWorklogId = 1), sent("ABC-2", "09:30", "09:33", tempoWorklogId = 2)),
+            roundingMinutes = 5,
+        )
+
+        assertNull(plan.worklogs.single().existingWorklogId)
+    }
+
+    @Test
+    fun `a record without its tracked span is never continued`() {
+        val old = SubmittedWorklog("ABC-1", today, LocalTime.of(9, 0), tempoWorklogId = 42, rawSeconds = 1800)
+
+        val plan = plan(pending = listOf(session("ABC-1", today, "09:30", "10:00")), submitted = listOf(old), roundingMinutes = 5)
+
+        assertNull(plan.worklogs.single().existingWorklogId)
+    }
+
+    @Test
+    fun `a finished stretch that rounds to zero is discarded, the one in progress stays pending`() {
+        val peek = session("ABC-2", today, "09:30", "09:31")
+        val current = session("ABC-1", today, "09:31", "09:32")
+
+        val plan = plan(pending = listOf(peek, current), roundingMinutes = 5)
+
+        assertTrue(plan.worklogs.isEmpty())
+        assertEquals(listOf(peek), plan.discarded)
+    }
+
+    @Test
+    fun `three short tasks become three worklogs`() {
+        val plan = plan(
+            pending = listOf(
+                session("ABC-1", today, "09:00", "09:05"),
+                session("ABC-2", today, "09:05", "09:10"),
+                session("ABC-3", today, "09:10", "09:15"),
+            ),
+            roundingMinutes = 5,
+        )
+
+        assertEquals(listOf("ABC-1", "ABC-2", "ABC-3"), plan.worklogs.map { it.issueKey })
+        assertTrue(plan.worklogs.all { it.roundedSeconds == 5 * 60L })
     }
 
     @Test
@@ -144,57 +259,87 @@ class WorklogPlannerTest {
     }
 
     @Test
-    fun `a new worklog starts on the five minutes before the first tracked time`() {
-        val plan = plan(pending = listOf(session("ABC-1", today, "09:07:42", "09:40")), roundingMinutes = 1)
+    fun `a new worklog starts on the grid before the first tracked time`() {
+        val plan = plan(pending = listOf(session("ABC-1", today, "09:07:42", "09:40")), roundingMinutes = 15)
 
-        assertEquals(LocalTime.of(9, 5), plan.worklogs.single().startTime)
+        assertEquals(LocalTime.of(9, 0), plan.worklogs.single().startTime)
     }
 
     @Test
-    fun `a start already on five minutes is kept`() {
-        val plan = plan(pending = listOf(session("ABC-1", today, "09:10", "09:40")), roundingMinutes = 1)
+    fun `a start already on the grid is kept`() {
+        val plan = plan(pending = listOf(session("ABC-1", today, "09:15", "09:45")), roundingMinutes = 15)
 
-        assertEquals(LocalTime.of(9, 10), plan.worklogs.single().startTime)
+        assertEquals(LocalTime.of(9, 15), plan.worklogs.single().startTime)
+    }
+
+    @Test
+    fun `the grid follows the rounding increment`() {
+        val plan = plan(pending = listOf(session("ABC-1", today, "09:07:42", "09:40")), roundingMinutes = 10)
+
+        assertEquals(LocalTime.of(9, 0), plan.worklogs.single().startTime)
+        assertEquals(30 * 60L, plan.worklogs.single().roundedSeconds)
+    }
+
+    @Test
+    fun `a start right after a worklog from Jira snaps back to its end`() {
+        val plan = plan(
+            pending = listOf(session("ABC-1", today, "10:09", "10:30")),
+            roundingMinutes = 5,
+            busy = listOf(busy(today, "10:00", "10:05")),
+        )
+
+        assertEquals(LocalTime.of(10, 5), plan.worklogs.single().startTime)
+    }
+
+    @Test
+    fun `a start after a long break snaps back less than one block, not to the previous worklog`() {
+        val plan = plan(
+            pending = listOf(session("ABC-1", today, "13:02", "13:30")),
+            roundingMinutes = 5,
+            busy = listOf(busy(today, "12:00", "12:30")),
+        )
+
+        assertEquals(LocalTime.of(13, 0), plan.worklogs.single().startTime)
     }
 
     @Test
     fun `a start that would round down into a meeting rounds up instead`() {
         val plan = plan(
             pending = listOf(session("ABC-1", today, "09:00", "10:00")),
-            roundingMinutes = 1,
+            roundingMinutes = 15,
             busy = listOf(busy(today, "08:45", "09:07")),
         )
 
-        assertEquals(LocalTime.of(9, 10), plan.worklogs.single().startTime)
+        assertEquals(LocalTime.of(9, 15), plan.worklogs.single().startTime)
     }
 
     @Test
-    fun `a start that cannot move to five minutes without entering a meeting stays exact`() {
+    fun `a start with no free grid mark nearby stays on the grid`() {
         val plan = plan(
             pending = listOf(session("ABC-1", today, "09:00", "10:00")),
-            roundingMinutes = 1,
+            roundingMinutes = 15,
             busy = listOf(busy(today, "08:45", "09:07"), busy(today, "09:08", "09:20")),
         )
 
-        assertEquals(LocalTime.of(9, 7), plan.worklogs.single().startTime)
+        assertEquals(LocalTime.of(9, 0), plan.worklogs.single().startTime)
     }
 
     @Test
     fun `a start late in the day does not round up into the next day`() {
         val plan = plan(
             pending = listOf(session("ABC-1", yesterday, "23:50", "23:59:59")),
-            roundingMinutes = 1,
-            busy = listOf(busy(yesterday, "23:50", "23:57")),
+            roundingMinutes = 15,
+            busy = listOf(busy(yesterday, "23:40", "23:57")),
         )
 
-        assertEquals(LocalTime.of(23, 57), plan.worklogs.single().startTime)
+        assertEquals(LocalTime.of(23, 45), plan.worklogs.single().startTime)
     }
 
     @Test
     fun `an existing worklog keeps its start time`() {
-        val submitted = SubmittedWorklog("ABC-1", today, LocalTime.of(8, 33, 12), tempoWorklogId = 42, rawSeconds = 600)
+        val submitted = sent("ABC-1", "08:33:12", "08:43:12", tempoWorklogId = 42)
 
-        val plan = plan(pending = listOf(session("ABC-1", today, "10:02", "10:30")), submitted = listOf(submitted), roundingMinutes = 1)
+        val plan = plan(pending = listOf(session("ABC-1", today, "08:45", "09:00")), submitted = listOf(submitted), roundingMinutes = 1)
 
         assertEquals(LocalTime.of(8, 33, 12), plan.worklogs.single().startTime)
     }
@@ -213,7 +358,22 @@ class WorklogPlannerTest {
         submitted: List<SubmittedWorklog> = emptyList(),
         roundingMinutes: Int,
         busy: List<BusySpan> = emptyList(),
-    ) = WorklogPlanner.plan(pending, submitted, roundingMinutes, today, zone, busy)
+    ) = WorklogPlanner.plan(pending, submitted, roundingMinutes, today, zone, busy, breakMillis = IDLE_TIMEOUT_MILLIS)
+
+    /** A worklog sent today for the stretch tracked from [start] to [end]. */
+    private fun sent(issueKey: String, start: String, end: String, tempoWorklogId: Long): SubmittedWorklog {
+        val from = millis(today, start)
+        val to = millis(today, end)
+        val seconds = (to - from) / 1000
+        return SubmittedWorklog(
+            issueKey, today, LocalTime.parse(start), tempoWorklogId, rawSeconds = seconds, loggedSeconds = seconds,
+            firstStartMillis = from, lastEndMillis = to,
+        )
+    }
+
+    private companion object {
+        const val IDLE_TIMEOUT_MILLIS = 5 * 60_000L
+    }
 
     private fun busy(date: LocalDate, start: String, end: String) = BusySpan(millis(date, start), millis(date, end))
 

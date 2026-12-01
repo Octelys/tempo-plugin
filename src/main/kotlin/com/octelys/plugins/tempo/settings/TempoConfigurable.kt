@@ -44,6 +44,7 @@ import com.intellij.ui.dsl.builder.COLUMNS_LARGE
 import com.intellij.ui.dsl.builder.COLUMNS_SHORT
 import com.intellij.ui.dsl.builder.bind
 import com.intellij.ui.dsl.builder.bindIntValue
+import com.intellij.ui.dsl.builder.bindItem
 import com.intellij.ui.dsl.builder.bindText
 import com.intellij.ui.dsl.builder.columns
 import com.intellij.ui.dsl.builder.panel
@@ -124,14 +125,14 @@ class TempoConfigurable(private val project: Project) : BoundConfigurable("Tempo
                     .gap(RightGap.SMALL)
                 panel {
                     row { label("IDE Connector for Tempo").bold() }
-                    row { comment("Counts the time you actively spend in the IDE and logs it to Tempo, one worklog per issue and day.") }
+                    row { comment("Counts the time you actively spend in the IDE and logs it to Tempo, one worklog per stretch of work on an issue.") }
                 }
             }
 
             group("Today") {
                 row { label("Tracked by this plugin") }
                 row { cell(today.trackedTable).align(AlignX.FILL) }
-                    .rowComment("Earlier days are listed while they still have time waiting to be sent.")
+                    .rowComment("Time not sent to Tempo by the end of the day is discarded.")
                 row { cell(today.trackedTotal) }
                 row {
                     label("Logged and planned in Tempo")
@@ -251,9 +252,13 @@ class TempoConfigurable(private val project: Project) : BoundConfigurable("Tempo
                     label("minutes without input")
                 }
                 row("Round worklogs to:") {
-                    spinner(5..60).bindIntValue(settings::roundingMinutes)
+                    comboBox(TempoSettings.ROUNDING_CHOICES)
+                        .bindItem(
+                            { TempoSettings.roundingChoiceFor(settings.roundingMinutes) },
+                            { settings.roundingMinutes = it ?: TempoSettings.DEFAULT_ROUNDING_MINUTES },
+                        )
                     label("minutes")
-                }
+                }.rowComment("Also the smallest worklog and the grid worklogs start on. Time on an issue under half of it is not logged.")
                 row("Worklog description:") {
                     textField()
                         .bindText({ settings.descriptionTemplate.orEmpty() }, { settings.descriptionTemplate = it })

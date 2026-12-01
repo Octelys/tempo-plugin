@@ -42,6 +42,18 @@ class DayOverviewTest {
     }
 
     @Test
+    fun `several worklogs on an issue today add up`() {
+        val lines = overview(
+            submitted = listOf(
+                submitted("ABC-1", today, rawSeconds = 1800, loggedSeconds = 1800),
+                submitted("ABC-1", today, rawSeconds = 900, loggedSeconds = 900),
+            ),
+        )
+
+        assertEquals(listOf(IssueDay("ABC-1", today, sentSeconds = 2700, pendingSeconds = 0)), lines)
+    }
+
+    @Test
     fun `a record without the logged time falls back to the tracked time`() {
         val lines = overview(submitted = listOf(submitted("ABC-1", today, rawSeconds = 1500, loggedSeconds = 0)))
 
@@ -49,22 +61,27 @@ class DayOverviewTest {
     }
 
     @Test
-    fun `an earlier day is listed only while it has pending time`() {
+    fun `earlier days are left out, sent or pending`() {
         val lines = overview(
             pending = listOf(session("ABC-1", yesterday, "16:00", "16:30")),
+            open = listOf(session("ABC-4", yesterday, "17:00", "17:30")),
             submitted = listOf(
                 submitted("ABC-2", yesterday, rawSeconds = 3600, loggedSeconds = 3600),
                 submitted("ABC-3", lastWeek, rawSeconds = 3600, loggedSeconds = 3600),
             ),
         )
 
-        assertEquals(
-            listOf(
-                IssueDay("ABC-1", yesterday, sentSeconds = 0, pendingSeconds = 30 * 60L),
-                IssueDay("ABC-2", yesterday, sentSeconds = 3600, pendingSeconds = 0),
-            ),
-            lines,
+        assertTrue(lines.isEmpty())
+    }
+
+    @Test
+    fun `an issue sent on an earlier day only shows today's time`() {
+        val lines = overview(
+            pending = listOf(session("ABC-1", today, "09:00", "09:20")),
+            submitted = listOf(submitted("ABC-1", yesterday, rawSeconds = 3600, loggedSeconds = 3600)),
         )
+
+        assertEquals(listOf(IssueDay("ABC-1", today, sentSeconds = 0, pendingSeconds = 20 * 60L)), lines)
     }
 
     @Test
@@ -73,7 +90,7 @@ class DayOverviewTest {
 
         val lines = overview(pending = listOf(crossing))
 
-        assertEquals(listOf(IssueDay("ABC-1", yesterday, sentSeconds = 0, pendingSeconds = 30 * 60L)), lines)
+        assertTrue(lines.isEmpty())
     }
 
     @Test
@@ -82,16 +99,16 @@ class DayOverviewTest {
     }
 
     @Test
-    fun `lines are ordered by day then issue`() {
+    fun `lines are ordered by issue`() {
         val lines = overview(
             pending = listOf(
                 session("ABC-2", today, "09:00", "09:10"),
                 session("ABC-1", today, "10:00", "10:10"),
-                session("ABC-9", yesterday, "10:00", "10:10"),
             ),
+            submitted = listOf(submitted("ABC-0", today, rawSeconds = 600, loggedSeconds = 600)),
         )
 
-        assertEquals(listOf("ABC-9", "ABC-1", "ABC-2"), lines.map { it.issueKey })
+        assertEquals(listOf("ABC-0", "ABC-1", "ABC-2"), lines.map { it.issueKey })
     }
 
     private fun overview(

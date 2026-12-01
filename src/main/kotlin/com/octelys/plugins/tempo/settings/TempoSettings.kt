@@ -37,7 +37,7 @@ class TempoSettings : SimplePersistentStateComponent<TempoSettings.State>(State(
         var submissionMode by enum(SubmissionMode.AUTOMATIC)
         var autoSubmitIntervalMinutes by property(5)
         var idleThresholdMinutes by property(5)
-        var roundingMinutes by property(5)
+        var roundingMinutes by property(DEFAULT_ROUNDING_MINUTES)
 
         /** Worklog description. Supports `{issue}` and `{summary}`. */
         var descriptionTemplate by string(DEFAULT_DESCRIPTION_TEMPLATE)
@@ -57,7 +57,8 @@ class TempoSettings : SimplePersistentStateComponent<TempoSettings.State>(State(
     val submissionMode: SubmissionMode get() = state.submissionMode
     val autoSubmitIntervalMinutes: Int get() = state.autoSubmitIntervalMinutes.coerceIn(5, 24 * 60)
     val idleThresholdMillis: Long get() = state.idleThresholdMinutes.coerceIn(1, 120) * 60_000L
-    val roundingMinutes: Int get() = state.roundingMinutes.coerceIn(5, 60)
+    /** One of [ROUNDING_CHOICES]; a stored value from before they were fixed maps to the nearest one below. */
+    val roundingMinutes: Int get() = roundingChoiceFor(state.roundingMinutes)
     val descriptionTemplate: String get() = state.descriptionTemplate.orEmpty().ifBlank { DEFAULT_DESCRIPTION_TEMPLATE }
 
     /** The compiled [State.branchIssuePattern], or `null` for the built-in detection (also when it is invalid). */
@@ -66,6 +67,12 @@ class TempoSettings : SimplePersistentStateComponent<TempoSettings.State>(State(
     companion object {
         const val DEFAULT_TEMPO_API_URL = "https://api.tempo.io/4"
         const val DEFAULT_DESCRIPTION_TEMPLATE = "{summary}"
+        const val DEFAULT_ROUNDING_MINUTES = 5
+
+        /** Divisors of an hour, so the worklog grid always lines up with the hour. */
+        val ROUNDING_CHOICES = listOf(5, 10, 15, 20, 30, 60)
+
+        fun roundingChoiceFor(minutes: Int): Int = ROUNDING_CHOICES.lastOrNull { it <= minutes } ?: ROUNDING_CHOICES.first()
 
         fun getInstance(): TempoSettings = service()
     }

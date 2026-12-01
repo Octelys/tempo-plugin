@@ -51,7 +51,7 @@ data class DayPlan(
     val approvalStatus: String?,
 )
 
-/** Sends pending tracked time to Tempo, one worklog per issue and day. */
+/** Sends pending tracked time to Tempo, one worklog per stretch of work on an issue. */
 @Service(Service.Level.APP)
 class WorklogSubmitter {
     private val running = AtomicBoolean(false)
@@ -103,11 +103,14 @@ class WorklogSubmitter {
         val today = LocalDate.now(zone)
 
         ledger.pruneSubmitted(keepFrom = today.minusDays(SUBMITTED_RETENTION_DAYS))
+        discardEarlierDays(ledger, today, zone)
         val pending = ledger.pending()
         val previouslySubmitted = ledger.submitted()
 
         // Busy time can only shrink a plan, so when nothing is due there is no need to ask Tempo.
-        val draft = WorklogPlanner.plan(pending, previouslySubmitted, settings.roundingMinutes, today, zone)
+        val draft = WorklogPlanner.plan(
+            pending, previouslySubmitted, settings.roundingMinutes, today, zone, breakMillis = settings.idleThresholdMillis,
+        )
         if (draft.worklogs.isEmpty()) {
             ledger.removePending(draft.discarded)
             return Outcome(emptyList(), emptyList(), nothingToSubmit = true)
@@ -121,7 +124,9 @@ class WorklogSubmitter {
         val blocks = loggedBlocks(tempo, accountId, draft.worklogs.map { it.date }, zone)
         val own = previouslySubmitted.mapTo(HashSet()) { it.tempoWorklogId }
         val busy = blocks.filterKeys { it !in own }.values.toList()
-        val plan = WorklogPlanner.plan(pending, previouslySubmitted, settings.roundingMinutes, today, zone, busy)
+        val plan = WorklogPlanner.plan(
+            pending, previouslySubmitted, settings.roundingMinutes, today, zone, busy, breakMillis = settings.idleThresholdMillis,
+        )
         ledger.removePending(plan.discarded)
         if (plan.worklogs.isEmpty()) return Outcome(emptyList(), emptyList(), nothingToSubmit = true)
 
@@ -135,6 +140,7 @@ class WorklogSubmitter {
                 val start = WorklogPlacement.place(
                     unplaced.date, unplaced.startTime, unplaced.roundedSeconds, others, zone,
                     latestEndMillis = System.currentTimeMillis(),
+                    stepMinutes = settings.roundingMinutes,
                 )
                 if (start == null && unplaced.date == today) {
                     // A gap before now may still free up, or the day's later gaps will be past by the next submission.
@@ -175,7 +181,7 @@ class WorklogSubmitter {
     }
 
     /**
-     * Updates the day's existing worklog, or creates one. Returns what was actually logged with
+     * Updates the stretch's existing worklog, or creates one. Returns what was actually logged with
      * its Tempo id.
      */
     private fun upsert(
@@ -190,11 +196,17 @@ class WorklogSubmitter {
         } catch (e: AtlassianApiException) {
             if (e.statusCode != 404) throw e
             // Deleted in Tempo meanwhile: respect that and log only the time still pending.
-            ledger.forgetSubmitted(planned.issueKey, planned.date)
+            ledger.forgetSubmitted(existingId)
             val pendingSeconds = planned.pendingSeconds
-            val rounded = WorklogPlanner.round(pendingSeconds, TempoSettings.getInstance().roundingMinutes * 60L, isPastDay = true)
-                .coerceAtLeast(60)
-            val recreated = planned.copy(totalRawSeconds = pendingSeconds, roundedSeconds = rounded, existingWorklogId = null)
+            val incrementSeconds = TempoSettings.getInstance().roundingMinutes * 60L
+            val rounded = WorklogPlanner.round(pendingSeconds, incrementSeconds, isPastDay = true)
+                .coerceAtLeast(incrementSeconds)
+            val recreated = planned.copy(
+                totalRawSeconds = pendingSeconds,
+                roundedSeconds = rounded,
+                existingWorklogId = null,
+                firstStartMillis = planned.sessions.minOf { it.startMillis },
+            )
             recreated to tempo.create(worklog.copy(timeSpentSeconds = rounded))
         }
     }
@@ -334,6 +346,15 @@ class WorklogSubmitter {
     }
 
     companion object {
+        /** Clears pending time from before [today]: each day starts with nothing waiting to be sent. */
+        fun discardEarlierDays(ledger: WorklogLedger, today: LocalDate, zone: ZoneId) {
+            val dropped = ledger.discardPendingBefore(today, zone)
+            if (dropped.isNotEmpty()) {
+                val seconds = dropped.sumOf { it.durationMillis.coerceAtLeast(0) } / 1000
+                thisLogger().info("Discarded ${dropped.size} pending session(s), ${seconds}s, tracked before $today and never sent to Tempo")
+            }
+        }
+
         /** Worklogs older than this are never updated again; new time on them would be a new day anyway. */
         private const val SUBMITTED_RETENTION_DAYS = 7L
 
