@@ -10,7 +10,7 @@
 <ul>
   <li>Counts time only while you are using the IDE; idle time is never logged.</li>
   <li>Picks the Jira issue from the branch name (for example <code>features/ABC-123-new-login</code>), a manual choice, or a project default.</li>
-  <li>Keeps one worklog per issue and day, updated as you go.</li>
+  <li>Keeps one worklog per stretch of work on an issue, updated as you go, so Tempo shows your day as it went.</li>
   <li>Sends worklogs automatically at a set interval, or when you ask.</li>
 </ul>
 ]]>

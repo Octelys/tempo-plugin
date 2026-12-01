@@ -38,6 +38,19 @@ dependencies {
     }
 
     testImplementation(libs.junit)
+
+    // Scenario tests: Gherkin features in src/test/resources/features, run by Cucumber on the JUnit
+    // Platform; the vintage engine keeps running the JUnit 4 tests.
+    testImplementation(platform(libs.junit.bom))
+    testImplementation(libs.cucumber.java)
+    testImplementation(libs.cucumber.junit.platform)
+    testImplementation(libs.junit.platform.suite)
+    testRuntimeOnly(libs.junit.vintage)
+    testRuntimeOnly(libs.junit.platform.launcher)
+}
+
+tasks.test {
+    useJUnitPlatform()
 }
 
 intellijPlatform {

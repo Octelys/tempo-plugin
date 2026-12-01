@@ -35,7 +35,7 @@ import javax.swing.table.DefaultTableModel
  * time still pending, and everything logged or planned in Tempo today. Read-only.
  */
 internal class TodayOverview(parent: Disposable) {
-    private val trackedModel = ReadOnlyModel("Issue", "Day", "Sent to Tempo", "Pending")
+    private val trackedModel = ReadOnlyModel("Issue", "Sent to Tempo", "Pending")
     private val tempoModel = ReadOnlyModel("Start", "Issue", "Duration", "Description", "Type")
 
     val trackedTable: JComponent = tableOf(trackedModel, "Nothing tracked today")
@@ -62,9 +62,10 @@ internal class TodayOverview(parent: Disposable) {
         val ledger = WorklogLedger.getInstance()
         val zone = ZoneId.systemDefault()
         val today = LocalDate.now(zone)
+        WorklogSubmitter.discardEarlierDays(ledger, today, zone)
         val lines = DayOverview.of(today, ledger.pending(), ledger.open(), ledger.submitted(), zone)
 
-        trackedModel.replaceRows(lines.map { listOf(it.issueKey, dayLabel(it.date, today), seconds(it.sentSeconds), seconds(it.pendingSeconds)) })
+        trackedModel.replaceRows(lines.map { listOf(it.issueKey, seconds(it.sentSeconds), seconds(it.pendingSeconds)) })
         trackedTotal.text = if (lines.isEmpty()) "" else
             "Total: ${Durations.format(lines.sumOf { it.sentSeconds })} sent · ${Durations.format(lines.sumOf { it.pendingSeconds })} pending"
     }
@@ -146,12 +147,6 @@ internal class TodayOverview(parent: Disposable) {
     }
 
     private fun seconds(value: Long) = if (value > 0) Durations.format(value) else "—"
-
-    private fun dayLabel(date: LocalDate, today: LocalDate) = when (date) {
-        today -> "Today"
-        today.minusDays(1) -> "Yesterday"
-        else -> date.format(DateTimeFormatter.ofLocalizedDate(FormatStyle.MEDIUM))
-    }
 
     private companion object {
         const val VISIBLE_ROWS = 5

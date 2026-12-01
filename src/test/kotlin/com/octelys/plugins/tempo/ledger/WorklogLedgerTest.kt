@@ -7,6 +7,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.time.LocalDate
 import java.time.LocalTime
+import java.time.ZoneOffset
 
 class WorklogLedgerTest {
     private val ledger = WorklogLedger()
@@ -98,6 +99,80 @@ class WorklogLedgerTest {
         assertEquals("project", saved.projectId)
         assertEquals(1_000, saved.endMillis)
     }
+
+    @Test
+    fun `two stretches on the same issue and day are kept apart`() {
+        val morning = planned(WorkSession("ABC-1", 0, 30 * 60_000L), existingWorklogId = null)
+        val afternoon = planned(WorkSession("ABC-1", 4 * 3_600_000L, 4 * 3_600_000L + 30 * 60_000L), existingWorklogId = null)
+
+        ledger.markSubmitted(morning, tempoWorklogId = 1)
+        ledger.markSubmitted(afternoon, tempoWorklogId = 2)
+
+        assertEquals(listOf(1L, 2L), ledger.submitted().map { it.tempoWorklogId })
+        assertEquals(4 * 3_600_000L + 30 * 60_000L, ledger.submitted().last().lastEndMillis)
+    }
+
+    @Test
+    fun `updating a stretch replaces only its own record`() {
+        ledger.markSubmitted(planned(WorkSession("ABC-1", 0, 30 * 60_000L), existingWorklogId = null), tempoWorklogId = 1)
+        ledger.markSubmitted(planned(WorkSession("ABC-1", 4 * 3_600_000L, 4 * 3_600_000L + 10 * 60_000L), existingWorklogId = null), tempoWorklogId = 2)
+
+        ledger.markSubmitted(planned(WorkSession("ABC-1", 4 * 3_600_000L + 10 * 60_000L, 4 * 3_600_000L + 20 * 60_000L), existingWorklogId = 2), tempoWorklogId = 2)
+
+        assertEquals(listOf(1L, 2L), ledger.submitted().map { it.tempoWorklogId }.sorted())
+    }
+
+    @Test
+    fun `forgetting a worklog leaves the issue's other worklogs`() {
+        ledger.markSubmitted(planned(WorkSession("ABC-1", 0, 30 * 60_000L), existingWorklogId = null), tempoWorklogId = 1)
+        ledger.markSubmitted(planned(WorkSession("ABC-1", 4 * 3_600_000L, 4 * 3_600_000L + 30 * 60_000L), existingWorklogId = null), tempoWorklogId = 2)
+
+        ledger.forgetSubmitted(1)
+
+        assertEquals(listOf(2L), ledger.submitted().map { it.tempoWorklogId })
+    }
+
+    @Test
+    fun `pending time from earlier days is discarded and today's is kept`() {
+        val today = LocalDate.of(2026, 12, 1)
+        val yesterday = WorkSession("ABC-1", millis(today.minusDays(1), 16), millis(today.minusDays(1), 17))
+        val crossingMidnight = WorkSession("ABC-2", millis(today.minusDays(1), 23), millis(today, 1))
+        val todays = WorkSession("ABC-1", millis(today, 9), millis(today, 10))
+        listOf(yesterday, crossingMidnight, todays).forEach { ledger.record(null, closed = it, open = null) }
+
+        val dropped = ledger.discardPendingBefore(today, ZoneOffset.UTC)
+
+        assertEquals(setOf(yesterday, crossingMidnight), dropped.toSet())
+        assertEquals(listOf(todays), ledger.pending())
+    }
+
+    @Test
+    fun `discarding earlier days leaves open sessions alone`() {
+        val today = LocalDate.of(2026, 12, 1)
+        ledger.initializeComponent()
+        ledger.record("project", closed = null, open = WorkSession("ABC-1", millis(today.minusDays(1), 23), millis(today, 1)))
+
+        val dropped = ledger.discardPendingBefore(today, ZoneOffset.UTC)
+
+        assertTrue(dropped.isEmpty())
+        assertEquals(1, ledger.open().size)
+    }
+
+    private fun planned(session: WorkSession, existingWorklogId: Long?): PlannedWorklog {
+        val seconds = session.durationMillis / 1000
+        return PlannedWorklog(
+            issueKey = session.issueKey,
+            date = LocalDate.of(2026, 12, 1),
+            startTime = LocalTime.of(9, 0),
+            totalRawSeconds = seconds,
+            pendingSeconds = seconds,
+            roundedSeconds = seconds,
+            existingWorklogId = existingWorklogId,
+            sessions = listOf(session),
+        )
+    }
+
+    private fun millis(date: LocalDate, hour: Int) = date.atTime(hour, 0).toInstant(ZoneOffset.UTC).toEpochMilli()
 
     private fun stateWithOpenSession(session: WorkSession) = WorklogLedger.LedgerState().apply {
         open += WorklogLedger.OpenEntry().apply {

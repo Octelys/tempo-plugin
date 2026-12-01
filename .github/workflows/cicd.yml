@@ -57,6 +57,16 @@ jobs:
             exit 1
           fi
 
+      - name: summarize test results
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          shopt -s nullglob
+          reports=(build/test-results/test/TEST-*.xml)
+          if [ ${#reports[@]} -gt 0 ]; then
+            python3 .github/scripts/junit-summary.py "${reports[@]}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: publish test results
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v7.0.2

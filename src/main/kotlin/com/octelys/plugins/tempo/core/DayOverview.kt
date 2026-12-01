@@ -4,11 +4,12 @@ import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
 
-/** Tracked time on one issue and day: what was sent to Tempo and what still waits to be sent. */
+/** Tracked time on one issue and day, all its worklogs together: what was sent to Tempo and what still waits to be sent. */
 data class IssueDay(val issueKey: String, val date: LocalDate, val sentSeconds: Long, val pendingSeconds: Long)
 
 /**
- * What the plugin tracked today, and on earlier days that still have time waiting, per issue.
+ * What the plugin tracked today, per issue. Earlier days are left out: their worklogs are done, and
+ * time they never sent is discarded.
  *
  * Sessions count on the day they start, as in [WorklogPlanner], so a row matches the worklog its
  * time goes to.
@@ -24,15 +25,17 @@ object DayOverview {
         zone: ZoneId,
     ): List<IssueDay> {
         val waiting = (pending + open)
-            .groupBy { it.issueKey to Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate() }
+            .filter { Instant.ofEpochMilli(it.startMillis).atZone(zone).toLocalDate() == today }
+            .groupBy { it.issueKey }
             .mapValues { (_, sessions) -> sessions.sumOf { it.durationMillis.coerceAtLeast(0) } / 1000 }
             .filterValues { it > 0 }
-        val sent = submitted.associate { (it.issueKey to it.date) to (it.loggedSeconds.takeIf { s -> s > 0 } ?: it.rawSeconds) }
+        val sent = submitted
+            .filter { it.date == today }
+            .groupBy { it.issueKey }
+            .mapValues { (_, worklogs) -> worklogs.sumOf { it.loggedSeconds.takeIf { s -> s > 0 } ?: it.rawSeconds } }
 
-        val days = waiting.keys.mapTo(hashSetOf(today)) { it.second }
         return (waiting.keys + sent.keys)
-            .filter { it.second in days }
-            .map { key -> IssueDay(key.first, key.second, sent[key] ?: 0, waiting[key] ?: 0) }
-            .sortedWith(compareBy({ it.date }, { it.issueKey }))
+            .sorted()
+            .map { key -> IssueDay(key, today, sent[key] ?: 0, waiting[key] ?: 0) }
     }
 }
