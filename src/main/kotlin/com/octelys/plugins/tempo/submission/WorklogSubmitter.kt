@@ -12,6 +12,7 @@ import com.octelys.plugins.tempo.core.Durations
 import com.octelys.plugins.tempo.core.PlannedWorklog
 import com.octelys.plugins.tempo.core.WorklogPlacement
 import com.octelys.plugins.tempo.core.WorklogPlanner
+import com.octelys.plugins.tempo.core.outside
 import com.octelys.plugins.tempo.ledger.WorklogLedger
 import com.octelys.plugins.tempo.settings.TempoCredentials
 import com.octelys.plugins.tempo.settings.TempoSettings
@@ -174,7 +175,8 @@ class WorklogSubmitter {
                     timeSpentSeconds = planned.roundedSeconds,
                     description = describe(settings.descriptionTemplate, issue),
                 )
-                val (logged, tempoWorklogId) = upsert(tempo, ledger, planned, worklog)
+                val (logged, tempoWorklogId) = upsert(tempo, ledger, planned, worklog, others, zone, clock.millis())
+                    ?: return@forEachIndexed
                 ledger.markSubmitted(logged, tempoWorklogId)
                 planned.existingWorklogId?.let(blocks::remove)
                 blocks[tempoWorklogId] = blockOf(logged.date, logged.startTime, logged.roundedSeconds, zone)
@@ -189,14 +191,18 @@ class WorklogSubmitter {
 
     /**
      * Updates the stretch's existing worklog, or creates one. Returns what was actually logged with
-     * its Tempo id.
+     * its Tempo id, or `null` when a worklog deleted in Tempo cannot be recreated yet: its time is
+     * then pending as a new stretch.
      */
     private fun upsert(
         tempo: TempoClient,
         ledger: WorklogLedger,
         planned: PlannedWorklog,
         worklog: TempoWorklog,
-    ): Pair<PlannedWorklog, Long> {
+        others: Collection<BusySpan>,
+        zone: ZoneId,
+        latestEndMillis: Long,
+    ): Pair<PlannedWorklog, Long>? {
         val existingId = planned.existingWorklogId ?: return planned to tempo.create(worklog)
         return try {
             planned to tempo.update(existingId, worklog)
@@ -205,16 +211,31 @@ class WorklogSubmitter {
             // Deleted in Tempo meanwhile: respect that and log only the time still pending.
             ledger.forgetSubmitted(existingId)
             val pendingSeconds = planned.pendingSeconds
-            val incrementSeconds = TempoSettings.getInstance().roundingMinutes * 60L
+            val stepMinutes = TempoSettings.getInstance().roundingMinutes
+            val incrementSeconds = stepMinutes * 60L
             val rounded = WorklogPlanner.round(pendingSeconds, incrementSeconds, isPastDay = true)
                 .coerceAtLeast(incrementSeconds)
+
+            // Start where the pending time starts, so it does not run over the deleted worklog's time.
+            val busy = others.toList()
+            val free = planned.sessions.flatMap { it.outside(busy) }
+                .ifEmpty { planned.sessions.map { it.startMillis until it.endMillis } }
+            val preferred = WorklogPlanner.startTimeOf(free, zone, busy, stepMinutes)
+            val start = WorklogPlacement.place(planned.date, preferred, rounded, others, zone, latestEndMillis, stepMinutes)
+            if (start == null) {
+                thisLogger().info("Worklog $existingId of ${planned.issueKey} was deleted in Tempo and has no free slot yet; kept pending")
+                return null
+            }
+            thisLogger().info("Worklog $existingId of ${planned.issueKey} was deleted in Tempo; logging its pending time at $start")
+
             val recreated = planned.copy(
+                startTime = start,
                 totalRawSeconds = pendingSeconds,
                 roundedSeconds = rounded,
                 existingWorklogId = null,
                 firstStartMillis = planned.sessions.minOf { it.startMillis },
             )
-            recreated to tempo.create(worklog.copy(timeSpentSeconds = rounded))
+            recreated to tempo.create(worklog.copy(startTime = start, timeSpentSeconds = rounded))
         }
     }
 

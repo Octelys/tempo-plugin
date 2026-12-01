@@ -70,6 +70,13 @@ class FakeAtlassian : AutoCloseable {
         return worklog
     }
 
+    /** Deletes the worklogs on [issueKey], as someone would in Tempo. */
+    @Synchronized
+    fun deleteWorklogsOf(issueKey: String) {
+        val issueId = issues.getValue(issueKey).id
+        worklogs.values.removeAll { it.issueId == issueId }
+    }
+
     @Synchronized
     fun worklogs(): List<Worklog> = worklogs.values.sortedWith(compareBy({ it.startDate }, { it.startTime }))
 

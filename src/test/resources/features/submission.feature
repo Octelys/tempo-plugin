@@ -43,6 +43,93 @@ Feature: Submitting tracked time to Tempo
       | issue  | start | minutes |
       | ABC-12 | 08:55 | 40      |
 
+  Scenario: SubmitPending_WorklogIsDeleted_PendingTimeRecreated
+    Given it is 10:00 on 2026-12-01
+    And I worked on "ABC-12" from 09:00 to 09:30
+    And the pending time is submitted
+    And the "ABC-12" worklog is deleted in Tempo
+    And it is 10:30 on 2026-12-01
+    And I worked on "ABC-12" from 09:30 to 10:20
+    When the pending time is submitted
+    Then the submission reports no failure
+    And Tempo has these worklogs:
+      | issue  | start | minutes |
+      | ABC-12 | 09:30 | 50      |
+
+  Scenario: SubmitPending_TempoReadIsForbidden_PermissionRequested
+    Given it is 11:00 on 2026-12-01
+    And Tempo does not accept the API token
+    And I worked on "ABC-12" from 09:00 to 09:45
+    When the pending time is submitted
+    Then the submission reports "Allow this connection to read your Tempo worklogs"
+    And 45 minutes of tracked time are still pending
+
+  Scenario: SubmitPending_JiraTokenIsMissing_SetupRequested
+    Given it is 11:00 on 2026-12-01
+    And no Jira API token is set
+    And I worked on "ABC-12" from 09:00 to 09:45
+    When the pending time is submitted
+    Then the submission reports "Set your Jira site URL, email and API token"
+    And 45 minutes of tracked time are still pending
+    And Tempo has these worklogs:
+      | issue | start | minutes |
+
+  Scenario: SubmitPending_IssueIsUnknown_OtherIssuesLogged
+    Given it is 11:00 on 2026-12-01
+    And I worked on "XYZ-9" from 09:00 to 09:30
+    And I worked on "ABC-12" from 09:30 to 10:00
+    When the pending time is submitted
+    Then the submission reports "XYZ-9"
+    And 30 minutes of tracked time are still pending
+    And Tempo has these worklogs:
+      | issue  | start | minutes |
+      | ABC-12 | 09:30 | 30      |
+
+  Scenario: SubmitPending_NoSlotFitsBeforeNow_TimeKeptQuietly
+    Given it is 09:58 on 2026-12-01
+    And Tempo already has "Night shift" at 00:00 for 570 minutes
+    And I worked on "ABC-12" from 09:30 to 09:58
+    When the pending time is submitted
+    Then the submission reports no failure
+    And 28 minutes of tracked time are still pending
+    And Tempo has these worklogs:
+      | issue | start | minutes |
+      | -     | 00:00 | 570     |
+
+  Scenario: SubmitPending_AnotherIssueIntervenes_StretchSplit
+    Given it is 11:00 on 2026-12-01
+    And the Jira issue "XYZ-9" is "Fix flaky build"
+    And I worked on "ABC-12" from 09:00 to 09:30
+    And I worked on "XYZ-9" from 09:30 to 10:00
+    And I worked on "ABC-12" from 10:00 to 10:30
+    When the pending time is submitted
+    Then Tempo has these worklogs:
+      | issue  | start | minutes |
+      | ABC-12 | 09:00 | 30      |
+      | XYZ-9  | 09:30 | 30      |
+      | ABC-12 | 10:00 | 30      |
+
+  Scenario: SubmitPending_BreakExceedsIdleTimeout_NewWorklogStarted
+    Given it is 15:00 on 2026-12-01
+    And the idle timeout is 5 minutes
+    And I worked on "ABC-12" from 09:00 to 10:00
+    And I worked on "ABC-12" from 13:00 to 14:00
+    When the pending time is submitted
+    Then Tempo has these worklogs:
+      | issue  | start | minutes |
+      | ABC-12 | 09:00 | 60      |
+      | ABC-12 | 13:00 | 60      |
+
+  Scenario: SubmitPending_TimeIsFromYesterday_TimeDiscarded
+    Given it is 09:00 on 2026-12-01
+    And I worked on "ABC-12" from 16:00 to 17:00 on 2026-11-30
+    And I worked on "ABC-12" from 08:00 to 08:30
+    When the pending time is submitted
+    Then 0 minutes of tracked time are still pending
+    And Tempo has these worklogs:
+      | date       | issue  | start | minutes |
+      | 2026-12-01 | ABC-12 | 08:00 | 30      |
+
   Scenario: SubmitPending_TempoRejectsWorklog_TimeKeptPending
     Given it is 11:00 on 2026-12-01
     And Tempo rejects new worklogs with "Issue ABC-12 is closed"

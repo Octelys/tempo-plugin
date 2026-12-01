@@ -8,6 +8,7 @@ import com.intellij.openapi.util.Disposer
 import com.intellij.testFramework.fixtures.IdeaTestFixture
 import com.intellij.testFramework.fixtures.IdeaTestFixtureFactory
 import com.intellij.testFramework.replaceService
+import com.octelys.plugins.tempo.auth.ConfigurationMissingException
 import com.octelys.plugins.tempo.core.WorkSession
 import com.octelys.plugins.tempo.ledger.WorklogLedger
 import com.octelys.plugins.tempo.settings.SubmissionMode
@@ -97,9 +98,31 @@ class SubmissionSteps {
         submitter.clock = Clock.fixed(date.atTime(time).atZone(ZONE).toInstant(), ZONE)
     }
 
+    @Given("the idle timeout is {int} minutes")
+    fun theIdleTimeoutIs(minutes: Int) {
+        TempoSettings.getInstance().state.idleThresholdMinutes = minutes
+    }
+
     @Given("I worked on {string} from {time} to {time}")
-    fun iWorkedOn(issueKey: String, from: LocalTime, to: LocalTime) {
-        WorklogLedger.getInstance().record(projectId = null, closed = WorkSession(issueKey, millisOf(from), millisOf(to)), open = null)
+    fun iWorkedOn(issueKey: String, from: LocalTime, to: LocalTime) = iWorkedOnDate(issueKey, from, to, today)
+
+    @Given("I worked on {string} from {time} to {time} on {date}")
+    fun iWorkedOnDate(issueKey: String, from: LocalTime, to: LocalTime, date: LocalDate) {
+        val session = WorkSession(issueKey, millisOf(date, from), millisOf(date, to))
+        WorklogLedger.getInstance().record(projectId = null, closed = session, open = null)
+    }
+
+    @Given("the {string} worklog is deleted in Tempo")
+    fun theWorklogIsDeletedInTempo(issueKey: String) = atlassian.deleteWorklogsOf(issueKey)
+
+    @Given("Tempo does not accept the API token")
+    fun tempoDoesNotAcceptTheApiToken() {
+        TempoCredentials.tempoApiToken = "revoked-token"
+    }
+
+    @Given("no Jira API token is set")
+    fun noJiraApiTokenIsSet() {
+        TempoCredentials.jiraApiToken = null
     }
 
     @Given("Tempo already has {string} at {time} for {int} minutes")
@@ -114,7 +137,12 @@ class SubmissionSteps {
 
     @When("the pending time is submitted")
     fun thePendingTimeIsSubmitted() {
-        failures = submitter.submitPending(EmptyProgressIndicator()).failures
+        // submit() turns a missing configuration into a "Configure…" notification; keep its message.
+        failures = try {
+            submitter.submitPending(EmptyProgressIndicator()).failures
+        } catch (e: ConfigurationMissingException) {
+            listOf(e.message.orEmpty())
+        }
     }
 
     /** Compares only the columns the table lists; a table with a header only means Tempo has none. */
@@ -123,6 +151,7 @@ class SubmissionSteps {
         val columns = expected.row(0)
         val actual = atlassian.worklogs().map { worklog ->
             mapOf(
+                "date" to worklog.startDate.toString(),
                 "issue" to (atlassian.issueKeyOf(worklog.issueId) ?: "-"),
                 "start" to worklog.startTime.toString(),
                 "minutes" to (worklog.timeSpentSeconds / 60).toString(),
@@ -137,13 +166,16 @@ class SubmissionSteps {
         assertTrue("Expected a failure containing \"$message\", got $failures", failures.any { message in it })
     }
 
+    @Then("the submission reports no failure")
+    fun theSubmissionReportsNoFailure() = assertEquals(emptyList<String>(), failures)
+
     @Then("{int} minutes of tracked time are still pending")
     fun minutesAreStillPending(minutes: Int) {
         val pendingMillis = WorklogLedger.getInstance().pending().sumOf { it.durationMillis }
         assertEquals(minutes.toLong(), pendingMillis / 60_000)
     }
 
-    private fun millisOf(time: LocalTime): Long = today.atTime(time).atZone(ZONE).toInstant().toEpochMilli()
+    private fun millisOf(date: LocalDate, time: LocalTime): Long = date.atTime(time).atZone(ZONE).toInstant().toEpochMilli()
 
     private companion object {
         val ZONE: ZoneId = ZoneOffset.UTC
