@@ -24,6 +24,7 @@ import com.intellij.openapi.diagnostic.thisLogger
 import com.intellij.openapi.progress.ProgressIndicator
 import com.intellij.openapi.progress.Task
 import com.intellij.openapi.project.Project
+import java.time.Clock
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
@@ -62,6 +63,10 @@ class WorklogSubmitter {
     @Volatile
     private var lastAutomaticFailed = false
 
+    /** Today, now and the time zone of a submission; replaced by scenario tests to fix the time. */
+    @Volatile
+    internal var clock: Clock = Clock.systemDefaultZone()
+
     /**
      * Submits in the background. [interactive] submissions report every outcome; automatic ones
      * only report the first failure of a streak.
@@ -94,13 +99,15 @@ class WorklogSubmitter {
         }.queue()
     }
 
-    private class Outcome(val submitted: List<PlannedWorklog>, val failures: List<String>, val nothingToSubmit: Boolean)
+    internal class Outcome(val submitted: List<PlannedWorklog>, val failures: List<String>, val nothingToSubmit: Boolean)
 
-    private fun submitPending(indicator: ProgressIndicator): Outcome {
+    /** Sends what is pending on the calling thread, without notifications. Blocks on the network. */
+    internal fun submitPending(indicator: ProgressIndicator): Outcome {
         val settings = TempoSettings.getInstance()
         val ledger = WorklogLedger.getInstance()
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
+        val clock = clock
+        val zone = clock.zone
+        val today = LocalDate.now(clock)
 
         ledger.pruneSubmitted(keepFrom = today.minusDays(SUBMITTED_RETENTION_DAYS))
         discardEarlierDays(ledger, today, zone)
@@ -139,7 +146,7 @@ class WorklogSubmitter {
                 val others = blocks.filterKeys { it != unplaced.existingWorklogId }.values
                 val start = WorklogPlacement.place(
                     unplaced.date, unplaced.startTime, unplaced.roundedSeconds, others, zone,
-                    latestEndMillis = System.currentTimeMillis(),
+                    latestEndMillis = clock.millis(),
                     stepMinutes = settings.roundingMinutes,
                 )
                 if (start == null && unplaced.date == today) {
