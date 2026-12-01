@@ -130,6 +130,30 @@ Feature: Submitting tracked time to Tempo
       | date       | issue  | start | minutes |
       | 2026-12-01 | ABC-12 | 08:00 | 30      |
 
+  Scenario Outline: SubmitPending_RoundingIs<rounding>Minutes_WorklogAlignedToGrid
+    Given it is 11:00 on 2026-12-01
+    And worklogs are rounded to <rounding> minutes
+    And I worked on "ABC-12" from 09:07 to 09:52
+    When the pending time is submitted
+    Then Tempo has these worklogs:
+      | issue  | start   | minutes   |
+      | ABC-12 | <start> | <minutes> |
+
+    Examples:
+      | rounding | start | minutes |
+      | 5        | 09:05 | 45      |
+      | 15       | 09:00 | 45      |
+      | 30       | 09:00 | 60      |
+
+  Scenario: SubmitPending_TemplateIsSet_DescriptionFilled
+    Given it is 11:00 on 2026-12-01
+    And the worklog description template is "{issue}: {summary}"
+    And I worked on "ABC-12" from 09:00 to 09:30
+    When the pending time is submitted
+    Then Tempo has these worklogs:
+      | issue  | start | minutes | description            |
+      | ABC-12 | 09:00 | 30      | ABC-12: New login page |
+
   Scenario: SubmitPending_TempoRejectsWorklog_TimeKeptPending
     Given it is 11:00 on 2026-12-01
     And Tempo rejects new worklogs with "Issue ABC-12 is closed"

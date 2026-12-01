@@ -98,6 +98,11 @@ class SubmissionSteps {
         submitter.clock = Clock.fixed(date.atTime(time).atZone(ZONE).toInstant(), ZONE)
     }
 
+    @Given("the worklog description template is {string}")
+    fun theWorklogDescriptionTemplateIs(template: String) {
+        TempoSettings.getInstance().state.descriptionTemplate = template
+    }
+
     @Given("the idle timeout is {int} minutes")
     fun theIdleTimeoutIs(minutes: Int) {
         TempoSettings.getInstance().state.idleThresholdMinutes = minutes
