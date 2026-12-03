@@ -109,9 +109,9 @@ Feature: Submitting tracked time to Tempo
       | XYZ-9  | 09:30 | 30      |
       | ABC-12 | 10:00 | 30      |
 
-  Scenario: SubmitPending_BreakExceedsIdleTimeout_NewWorklogStarted
+  Scenario: SubmitPending_BreakExceedsMergeGap_NewWorklogStarted
     Given it is 15:00 on 2026-12-01
-    And the idle timeout is 5 minutes
+    And pauses up to 30 minutes are merged
     And I worked on "ABC-12" from 09:00 to 10:00
     And I worked on "ABC-12" from 13:00 to 14:00
     When the pending time is submitted
@@ -119,6 +119,16 @@ Feature: Submitting tracked time to Tempo
       | issue  | start | minutes |
       | ABC-12 | 09:00 | 60      |
       | ABC-12 | 13:00 | 60      |
+
+  Scenario: SubmitPending_PauseWithinMergeGap_PauseLoggedInOneWorklog
+    Given it is 15:00 on 2026-12-01
+    And pauses up to 30 minutes are merged
+    And I worked on "ABC-12" from 09:00 to 09:30
+    And I worked on "ABC-12" from 09:50 to 10:30
+    When the pending time is submitted
+    Then Tempo has these worklogs:
+      | issue  | start | minutes |
+      | ABC-12 | 09:00 | 90      |
 
   Scenario: SubmitPending_TimeIsFromYesterday_TimeDiscarded
     Given it is 09:00 on 2026-12-01

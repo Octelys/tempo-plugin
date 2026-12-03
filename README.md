@@ -10,7 +10,8 @@ time lands on that issue in Tempo, without timers to start or stop.
 
 - **Counts active time only.** Time accrues while you type, click or navigate in a project's
   window. After a configurable stretch without input (default 5 minutes) the session ends at your
-  last activity, so idle time is never logged.
+  last activity, so idle time is never logged. A short pause on the same issue (up to 30 minutes
+  by default, see *Merge pauses up to*) is logged as part of the worklog, so it leaves no hole.
 - **Knows which issue you are on.** In order of precedence:
   1. an issue set manually (*Tools › Tempo › Set Issue…* or the status bar widget),
   2. the Jira key in the current Git branch (`features/ABC-123-new-login` → `ABC-123`), found
@@ -23,7 +24,7 @@ time lands on that issue in Tempo, without timers to start or stop.
   | ![Branch features/PL-90-Ok](docs/images/branch.png) | ![Tempo: PL-90 · 3m pending](docs/images/status-bar.png) |
 
 - **One worklog per stretch of work.** Worklogs in Tempo follow your day: working on another
-  issue or taking a break starts a new one, and later submissions update the current one instead
+  issue or taking a long break starts a new one, and later submissions update the current one instead
   of adding more.
 - **Automatic or on-demand submission.** Sends every 5 minutes by default, at any interval you
   choose, or only when you run *Tools › Tempo › Submit Worklogs*.
@@ -95,13 +96,15 @@ Matching is case-sensitive unless the pattern starts with `(?i)`. Keys are upper
 ## How time becomes worklogs
 
 - Tracked sessions on an issue form one worklog until you work on another issue or stop for longer
-  than the idle timeout. 9:00–9:30 and 13:00–13:30 on the same issue are two worklogs, as is
-  A, then B, then A again. The worklog starts at the stretch's first tracked minute.
-- Totals are rounded to the nearest increment (default 5 minutes; 5, 10, 15, 20, 30 or 60). The
-  increment is also the smallest worklog: time on an issue under half of it is not logged.
+  than *Merge pauses up to* (default 30 minutes, never less than the idle timeout). A shorter
+  pause on the same issue counts as part of the worklog, except where a meeting already in Tempo
+  covers it. 9:00–9:30 and 13:00–13:30 on the same issue are two worklogs, as is A, then B, then
+  A again. The worklog starts at the stretch's first tracked minute.
+- Totals are rounded to the nearest increment (default 5 minutes; 5, 10, 15, 20, 30 or 60).
   Worklogs start and end on that grid (with 15 minutes: :00, :15, :30, :45), moved to the
-  nearest free slot when another worklog or a meeting is in the way. Today's time that still
-  rounds to zero stays pending.
+  nearest free slot when another worklog or a meeting is in the way. Today's stretch still in
+  progress that rounds to zero stays pending; once finished it is rounded up to one increment,
+  unless under a minute was tracked.
 - Time not sent to Tempo by the end of its day is discarded.
 - If a worklog the plugin created is deleted in Tempo, the next submission creates a new one with
   only the time still pending. If you edit one in Tempo, the next submission on that issue that
