@@ -103,9 +103,9 @@ class SubmissionSteps {
         TempoSettings.getInstance().state.descriptionTemplate = template
     }
 
-    @Given("the idle timeout is {int} minutes")
-    fun theIdleTimeoutIs(minutes: Int) {
-        TempoSettings.getInstance().state.idleThresholdMinutes = minutes
+    @Given("pauses up to {int} minutes are merged")
+    fun pausesUpToAreMerged(minutes: Int) {
+        TempoSettings.getInstance().state.mergeGapMinutes = minutes
     }
 
     @Given("I worked on {string} from {time} to {time}")

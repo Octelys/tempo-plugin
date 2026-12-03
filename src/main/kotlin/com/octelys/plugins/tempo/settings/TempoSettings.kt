@@ -37,6 +37,9 @@ class TempoSettings : SimplePersistentStateComponent<TempoSettings.State>(State(
         var submissionMode by enum(SubmissionMode.AUTOMATIC)
         var autoSubmitIntervalMinutes by property(5)
         var idleThresholdMinutes by property(5)
+
+        /** Longest pause on one issue that is still logged as part of the same worklog. */
+        var mergeGapMinutes by property(30)
         var roundingMinutes by property(DEFAULT_ROUNDING_MINUTES)
 
         /** Worklog description. Supports `{issue}` and `{summary}`. */
@@ -57,6 +60,8 @@ class TempoSettings : SimplePersistentStateComponent<TempoSettings.State>(State(
     val submissionMode: SubmissionMode get() = state.submissionMode
     val autoSubmitIntervalMinutes: Int get() = state.autoSubmitIntervalMinutes.coerceIn(5, 24 * 60)
     val idleThresholdMillis: Long get() = state.idleThresholdMinutes.coerceIn(1, 120) * 60_000L
+    /** Never below the idle timeout, so a pause that ends a session can always be bridged. */
+    val mergeGapMillis: Long get() = maxOf(state.mergeGapMinutes.coerceIn(0, 240) * 60_000L, idleThresholdMillis)
     /** One of [ROUNDING_CHOICES]; a stored value from before they were fixed maps to the nearest one below. */
     val roundingMinutes: Int get() = roundingChoiceFor(state.roundingMinutes)
     val descriptionTemplate: String get() = state.descriptionTemplate.orEmpty().ifBlank { DEFAULT_DESCRIPTION_TEMPLATE }
