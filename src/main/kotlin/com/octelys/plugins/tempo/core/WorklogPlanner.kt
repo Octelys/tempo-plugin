@@ -48,12 +48,13 @@ data class WorklogPlan(
 /**
  * Turns pending sessions into one worklog per stretch of work on an issue, so the worklogs in Tempo
  * follow the day as it went. A stretch ends when another issue is worked on, or after a gap longer
- * than [plan]'s `breakMillis` (the idle timeout), such as lunch. Later time in the same stretch
- * updates the worklog already sent for it rather than adding a new one.
+ * than [plan]'s `mergeGapMillis`, such as lunch. A shorter pause on the same issue is part of the
+ * stretch and is logged with it. Later time in the same stretch updates the worklog already sent
+ * for it rather than adding a new one.
  *
  * Rounding goes to the nearest increment. Today's stretch still in progress stays pending while it
- * rounds to zero, since more time may follow; a finished one that rounds to zero is discarded. For
- * past days, totals round up to one increment, unless less than a minute was tracked.
+ * rounds to zero, since more time may follow. A finished stretch, or one on a past day, rounds up
+ * to one increment, unless less than a minute was tracked; then it is discarded.
  *
  * A new worklog starts on the rounding grid, a multiple of the increment since midnight (see
  * [startTimeOf]); with whole increments as its duration, it ends on the grid too.
@@ -66,6 +67,9 @@ object WorklogPlanner {
 
     private class Stretch(val issueKey: String, val date: LocalDate, val existing: SubmittedWorklog?, var lastEndMillis: Long) {
         val sessions = mutableListOf<WorkSession>()
+
+        /** Pauses inside the stretch, logged as part of it. */
+        val bridges = mutableListOf<WorkSession>()
     }
 
     fun plan(
@@ -75,7 +79,7 @@ object WorklogPlanner {
         today: LocalDate,
         zone: ZoneId,
         busy: List<BusySpan> = emptyList(),
-        breakMillis: Long,
+        mergeGapMillis: Long,
     ): WorklogPlan {
         val incrementSeconds = roundingMinutes.coerceAtLeast(1) * SECONDS_PER_MINUTE
         fun dateOf(millis: Long) = Instant.ofEpochMilli(millis).atZone(zone).toLocalDate()
@@ -98,10 +102,13 @@ object WorklogPlanner {
             val date = dateOf(session.startMillis)
             val previous = current[session.issueKey]
             val continues = previous != null && previous.date == date &&
-                session.startMillis - previous.lastEndMillis <= breakMillis &&
+                session.startMillis - previous.lastEndMillis <= mergeGapMillis &&
                 !otherIssueBetween(session.issueKey, previous.lastEndMillis, session.startMillis)
             val stretch = if (continues) previous!! else Stretch(session.issueKey, date, null, session.endMillis).also {
                 current[session.issueKey] = it
+            }
+            if (continues && session.startMillis > stretch.lastEndMillis) {
+                stretch.bridges += WorkSession(session.issueKey, stretch.lastEndMillis, session.startMillis)
             }
             if (stretch.sessions.isEmpty()) stretches += stretch
             stretch.sessions += session
@@ -114,12 +121,12 @@ object WorklogPlanner {
 
         stretches.forEach { stretch ->
             val existing = stretch.existing
-            val free = stretch.sessions.flatMap { it.outside(busy) }
+            val free = (stretch.sessions + stretch.bridges).flatMap { it.outside(busy) }
             val pendingSeconds = free.sumOf { it.lengthMillis } / 1000
             val totalRawSeconds = (existing?.rawSeconds ?: 0) + pendingSeconds
             val isPastDay = stretch.date.isBefore(today)
-            val rounded = round(totalRawSeconds, incrementSeconds, isPastDay)
             val finished = isPastDay || stretch.lastEndMillis < latestEndMillis
+            val rounded = round(totalRawSeconds, incrementSeconds, roundUp = finished)
 
             when {
                 rounded > 0 -> worklogs += PlannedWorklog(
@@ -142,10 +149,10 @@ object WorklogPlanner {
         return WorklogPlan(worklogs.sortedWith(compareBy({ it.date }, { it.startTime })), discarded)
     }
 
-    internal fun round(rawSeconds: Long, incrementSeconds: Long, isPastDay: Boolean): Long {
+    internal fun round(rawSeconds: Long, incrementSeconds: Long, roundUp: Boolean): Long {
         val nearest = ((rawSeconds + incrementSeconds / 2) / incrementSeconds) * incrementSeconds
         if (nearest > 0) return nearest
-        return if (isPastDay && rawSeconds >= SECONDS_PER_MINUTE) incrementSeconds else 0
+        return if (roundUp && rawSeconds >= SECONDS_PER_MINUTE) incrementSeconds else 0
     }
 
     /**

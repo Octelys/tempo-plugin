@@ -251,6 +251,10 @@ class TempoConfigurable(private val project: Project) : BoundConfigurable("Tempo
                     spinner(1..120).bindIntValue(settings::idleThresholdMinutes)
                     label("minutes without input")
                 }
+                row("Merge pauses up to:") {
+                    spinner(0..240).bindIntValue(settings::mergeGapMinutes)
+                    label("minutes")
+                }.rowComment("A pause this short on the same issue, with no other issue worked in between, is logged as part of the worklog.")
                 row("Round worklogs to:") {
                     comboBox(TempoSettings.ROUNDING_CHOICES)
                         .bindItem(
@@ -258,7 +262,7 @@ class TempoConfigurable(private val project: Project) : BoundConfigurable("Tempo
                             { settings.roundingMinutes = it ?: TempoSettings.DEFAULT_ROUNDING_MINUTES },
                         )
                     label("minutes")
-                }.rowComment("Also the smallest worklog and the grid worklogs start on. Time on an issue under half of it is not logged.")
+                }.rowComment("Also the smallest worklog and the grid worklogs start on. Finished work on an issue shorter than it is rounded up to it, unless under a minute.")
                 row("Worklog description:") {
                     textField()
                         .bindText({ settings.descriptionTemplate.orEmpty() }, { settings.descriptionTemplate = it })

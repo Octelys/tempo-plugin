@@ -117,7 +117,7 @@ class WorklogSubmitter {
 
         // Busy time can only shrink a plan, so when nothing is due there is no need to ask Tempo.
         val draft = WorklogPlanner.plan(
-            pending, previouslySubmitted, settings.roundingMinutes, today, zone, breakMillis = settings.idleThresholdMillis,
+            pending, previouslySubmitted, settings.roundingMinutes, today, zone, mergeGapMillis = settings.mergeGapMillis,
         )
         if (draft.worklogs.isEmpty()) {
             ledger.removePending(draft.discarded)
@@ -133,7 +133,7 @@ class WorklogSubmitter {
         val own = previouslySubmitted.mapTo(HashSet()) { it.tempoWorklogId }
         val busy = blocks.filterKeys { it !in own }.values.toList()
         val plan = WorklogPlanner.plan(
-            pending, previouslySubmitted, settings.roundingMinutes, today, zone, busy, breakMillis = settings.idleThresholdMillis,
+            pending, previouslySubmitted, settings.roundingMinutes, today, zone, busy, mergeGapMillis = settings.mergeGapMillis,
         )
         ledger.removePending(plan.discarded)
         if (plan.worklogs.isEmpty()) return Outcome(emptyList(), emptyList(), nothingToSubmit = true)
@@ -213,7 +213,7 @@ class WorklogSubmitter {
             val pendingSeconds = planned.pendingSeconds
             val stepMinutes = TempoSettings.getInstance().roundingMinutes
             val incrementSeconds = stepMinutes * 60L
-            val rounded = WorklogPlanner.round(pendingSeconds, incrementSeconds, isPastDay = true)
+            val rounded = WorklogPlanner.round(pendingSeconds, incrementSeconds, roundUp = true)
                 .coerceAtLeast(incrementSeconds)
 
             // Start where the pending time starts, so it does not run over the deleted worklog's time.
