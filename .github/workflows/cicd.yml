@@ -33,7 +33,7 @@ jobs:
           distribution: 'temurin'
 
       - name: setup gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
+        uses: gradle/actions/setup-gradle@v6.5.0
 
       # PluginVersion stays `_PLACEHOLDER_` here: the tests do not depend on it.
       - name: test
@@ -108,7 +108,7 @@ jobs:
           distribution: 'temurin'
 
       - name: setup gradle
-        uses: gradle/actions/setup-gradle@v6.4.1
+        uses: gradle/actions/setup-gradle@v6.5.0
 
       - name: build
         run: ./gradlew buildPlugin -PPluginVersion=${{ env.VERSION }}
